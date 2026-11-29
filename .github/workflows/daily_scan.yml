@@ -37,6 +37,7 @@ jobs:
 
       - name: Rebuild SQLite database, digest, and dashboard
         run: |
+          ub-prices archive
           ub-prices build-db
           ub-prices dashboard --output docs/index.html
           if [ -f reports/latest.md ]; then

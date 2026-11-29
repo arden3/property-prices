@@ -76,3 +76,28 @@ def test_does_not_merge_distinct_apartments_on_far_apart_floors():
     b = _rec("602", rooms=4, area=120.0, floor=13, total_floors=16, price=1_150_000_000)
     clusters = assign_property_clusters([a, b])
     assert clusters[a.key] != clusters[b.key]
+
+
+def test_clusters_same_floor_broker_markup_and_net_gross_area_diff():
+    # Time Square 11/16F 138m2 (6.0M) vs 139m2 (7.2M) with matching West/East windows
+    t1 = _rec("701", complex_slug="time-square", deal=DealType.RENT, rooms=4, area=138.0, floor=11, price=6_000_000, desc="Баруун зүүн харсан цонхтой")
+    t2 = _rec("702", complex_slug="time-square", deal=DealType.RENT, rooms=4, area=139.0, floor=11, price=7_200_000, desc="Баруун болон зүүн харсан цонхтой")
+    # River Garden 2 9/16F 113m2 vs 118m2 at 6.5M rent (net vs gross area rounding + fancy Unicode digits)
+    rg1 = _rec("703", complex_slug="river-garden", deal=DealType.RENT, rooms=4, area=113.0, floor=9, price=6_500_000, desc="River garden 2 хотхонд 𝟏𝟏𝟑мкв урагшаа баруун харсан")
+    rg2 = _rec("704", complex_slug="river-garden", deal=DealType.RENT, rooms=4, area=118.0, floor=9, price=6_500_000, desc="𝐑𝐈𝐕𝐄𝐑 𝐆𝐀𝐑𝐃𝐄𝐍 𝟐 хотхонд 𝟏𝟏𝟖мкв цонх урагшаа баруун")
+    # Seoul Royal 231m2 3/6F 4r (1.55B) vs 5r (1.37B cash)
+    sr1 = _rec("705", complex_slug="seoul-royal-county", deal=DealType.SALE, rooms=5, area=231.0, floor=3, total_floors=6, price=1_370_000_000)
+    sr2 = _rec("706", complex_slug="seoul-royal-county", deal=DealType.SALE, rooms=4, area=231.0, floor=3, total_floors=6, price=1_550_000_000)
+
+    clusters = assign_property_clusters([t1, t2, rg1, rg2, sr1, sr2])
+    assert clusters[t1.key] == clusters[t2.key]
+    assert clusters[rg1.key] == clusters[rg2.key]
+    assert clusters[sr1.key] == clusters[sr2.key]
+
+
+def test_respects_opposite_window_facing_conflict_guard():
+    # Khan Hills 140.7m2 7/14F South/North vs 11/14F West/East -> opposite orientations must NOT merge
+    a = _rec("801", complex_slug="khan-hills", deal=DealType.SALE, rooms=4, area=140.7, floor=7, total_floors=14, price=914_000_000, desc="урагшаа хойшоо харсан цонхтой")
+    b = _rec("802", complex_slug="khan-hills", deal=DealType.SALE, rooms=4, area=140.7, floor=11, total_floors=14, price=914_550_000, desc="баруун зүүн харсан цонхтой")
+    clusters = assign_property_clusters([a, b])
+    assert clusters[a.key] != clusters[b.key]

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
+from ub_prices.archive import is_older_than_days
 from ub_prices.dedupe import assign_property_clusters
 from ub_prices.storage.store import CanonicalStore
 
@@ -61,8 +63,10 @@ CREATE TABLE listings (
     image_urls_json TEXT NOT NULL DEFAULT '[]',
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
+    listing_month TEXT NOT NULL DEFAULT '',
     missed_scans INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
+    is_archived INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (source, external_id)
 );
 
@@ -103,14 +107,14 @@ CREATE INDEX idx_listings_fingerprint ON listings (unit_fingerprint);
 CREATE INDEX idx_listings_cluster ON listings (cluster_id);
 CREATE INDEX idx_price_history_key ON price_history (source, external_id, observed_at);
 
--- Deduplicate active, non-anomaly multi-realtor ads using smart multi-signal cluster_id
--- (handles broker floor-fudging, swapped floor/total_floors, 3r/4r disagreement, area rounding,
--- and copied descriptions). Picks lowest asking price per cluster, aggregating metadata & ad count.
+-- Deduplicate active, non-archived (<= 30 days old), non-anomaly multi-realtor ads using smart cluster_id.
+-- Picks lowest asking price per cluster, aggregating metadata, member IDs, and ad count.
 CREATE VIEW v_active_deduped AS
 WITH fp_stats AS (
     SELECT
         cluster_id,
         COUNT(*) AS duplicate_listing_count,
+        GROUP_CONCAT(external_id, ',') AS member_ids,
         GROUP_CONCAT(url, ' | ') AS duplicate_urls,
         MAX(faces_south) AS any_south,
         MAX(faces_west) AS any_west,
@@ -121,6 +125,7 @@ WITH fp_stats AS (
         MAX(CASE WHEN image_urls_json != '[]' THEN image_urls_json ELSE NULL END) AS any_image_urls_json
     FROM listings
     WHERE is_active = 1
+      AND is_archived = 0
       AND price_anomaly = 0
       AND total_price_mnt IS NOT NULL
     GROUP BY cluster_id
@@ -129,6 +134,7 @@ ranked AS (
     SELECT
         l.*,
         s.duplicate_listing_count,
+        s.member_ids,
         s.duplicate_urls,
         s.any_south,
         s.any_west,
@@ -152,6 +158,7 @@ ranked AS (
     FROM listings l
     JOIN fp_stats s ON s.cluster_id = l.cluster_id
     WHERE l.is_active = 1
+      AND l.is_archived = 0
       AND l.price_anomaly = 0
       AND l.total_price_mnt IS NOT NULL
 )
@@ -407,7 +414,9 @@ scored AS (
             (CASE WHEN d.floor_tier = 'high' THEN 1 ELSE 0 END)
         ) AS family_score,
         d.duplicate_listing_count,
+        d.member_ids,
         d.duplicate_urls,
+        d.cluster_id,
         d.effective_image_urls_json AS image_urls_json,
         d.unit_fingerprint,
         d.first_seen_at,
@@ -424,10 +433,57 @@ SELECT
         ELSE s.tracked_drop_pct
     END AS effective_drop_pct
 FROM scored s;
+
+-- Monthly Historical Price Reference (spans BOTH active and archived >30d listings)
+CREATE VIEW v_monthly_price_history AS
+WITH month_dedup AS (
+    SELECT
+        listing_month,
+        complex_slug,
+        complex_name,
+        deal_type,
+        cluster_id,
+        MIN(total_price_mnt) AS total_price_mnt,
+        MIN(price_per_sqm_mnt) AS price_per_sqm_mnt
+    FROM listings
+    WHERE price_anomaly = 0
+      AND total_price_mnt IS NOT NULL
+      AND listing_month != ''
+    GROUP BY listing_month, complex_slug, complex_name, deal_type, cluster_id
+),
+ordered AS (
+    SELECT
+        listing_month,
+        complex_slug,
+        complex_name,
+        deal_type,
+        total_price_mnt,
+        price_per_sqm_mnt,
+        ROW_NUMBER() OVER (PARTITION BY listing_month, complex_slug, deal_type ORDER BY total_price_mnt) AS rn_tot,
+        ROW_NUMBER() OVER (PARTITION BY listing_month, complex_slug, deal_type ORDER BY price_per_sqm_mnt) AS rn_sqm,
+        COUNT(*) OVER (PARTITION BY listing_month, complex_slug, deal_type) AS cnt
+    FROM month_dedup
+)
+SELECT
+    listing_month AS month,
+    complex_slug,
+    MAX(complex_name) AS complex_name,
+    deal_type,
+    MAX(cnt) AS unique_units,
+    CAST(ROUND(AVG(CASE WHEN rn_tot IN ((cnt + 1) / 2, (cnt + 2) / 2) THEN total_price_mnt END)) AS INTEGER) AS median_total_mnt,
+    CAST(ROUND(AVG(CASE WHEN rn_sqm IN ((cnt + 1) / 2, (cnt + 2) / 2) THEN price_per_sqm_mnt END)) AS INTEGER) AS median_sqm_mnt
+FROM ordered
+GROUP BY listing_month, complex_slug, deal_type
+ORDER BY listing_month DESC, complex_slug, deal_type;
 """
 
 
-def build_sqlite_db(data_dir: Path, db_path: Path | None = None) -> Path:
+def build_sqlite_db(
+    data_dir: Path,
+    db_path: Path | None = None,
+    max_age_days: int = 30,
+    now_utc: datetime | None = None,
+) -> Path:
     """Rebuild SQLite database cleanly from canonical JSONL/CSV files."""
     store = CanonicalStore(data_dir)
     target = db_path or (data_dir / "ub_prices.db")
@@ -440,6 +496,7 @@ def build_sqlite_db(data_dir: Path, db_path: Path | None = None) -> Path:
     clusters = assign_property_clusters(listings.values())
     history = store.load_price_history()
     runs = store.load_scrape_runs()
+    now = now_utc or datetime.now(timezone.utc)
 
     conn = sqlite3.connect(str(tmp_db))
     try:
@@ -456,10 +513,11 @@ def build_sqlite_db(data_dir: Path, db_path: Path | None = None) -> Path:
                 raw_price_text, start_price_text, start_price_mnt, currency,
                 price_basis, total_price_mnt, price_per_sqm_mnt, price_anomaly,
                 price_anomaly_reason, unit_fingerprint, cluster_id, seller_id, seller_name, is_business,
-                published_label, description, image_urls_json, first_seen_at, last_seen_at, missed_scans, is_active
+                published_label, description, image_urls_json, first_seen_at, last_seen_at,
+                listing_month, missed_scans, is_active, is_archived
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             """,
             [
@@ -479,7 +537,17 @@ def build_sqlite_db(data_dir: Path, db_path: Path | None = None) -> Path:
                     r.published_label, r.description,
                     json.dumps(r.image_urls[:5], ensure_ascii=False),
                     r.first_seen_at, r.last_seen_at,
+                    (r.first_seen_at or "")[:7],
                     r.missed_scans, int(r.is_active),
+                    int(
+                        (not r.is_active)
+                        or is_older_than_days(
+                            r.published_label,
+                            r.first_seen_at,
+                            max_age_days=max_age_days,
+                            now_utc=now,
+                        )
+                    ),
                 )
                 for r in listings.values()
             ],

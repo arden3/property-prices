@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Optional
 
 from rapidfuzz import fuzz
@@ -33,14 +34,14 @@ _CYR_FOLD = str.maketrans({
 # Mongolian possessive / genitive / locative suffixes AFTER normalize_text()
 # (hyphen becomes space and 'й' folds to 'и', so "River Garden-ийн" -> "river garden иин",
 #  and "Vega city-н урд" -> "vega city н урд")
-_MN_SUFFIX_RE = r"(?:\s*(?:иин|ын|нии|ны|ин|н|д|т|нд|руу|таи|теи|тои|аас|еес|оос|ииг|ыг))?"
+_MN_SUFFIX_RE = r"(?:\s*(?:иин|ын|нии|ны|ин|ы|н|д|т|нд|руу|таи|теи|тои|аас|еес|оос|ииг|ыг))?"
 
 
 def normalize_text(text: str) -> str:
-    """Lowercase, fold Cyrillic confusables, and normalize whitespace/punctuation."""
+    """Lowercase, NFKC-normalize fancy Unicode digits/letters, fold Cyrillic confusables."""
     if not text:
         return ""
-    s = text.lower().translate(_CYR_FOLD)
+    s = unicodedata.normalize("NFKC", text).lower().translate(_CYR_FOLD)
     # Replace punctuation/separators with spaces (preserve digits & letters)
     s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
     s = re.sub(r"_+", " ", s)
@@ -123,10 +124,10 @@ class ComplexMatcher:
         if not self._proximity_tail or not raw_text:
             return False
         text_norm = normalize_text(raw_text)
-        # Allow optional phase/block token (1, 2, хотхон, residence) + Mongolian genitive suffix before proximity word
+        # Allow optional phase/block token (1, 2, хотхон/хотхоны, residence) + Mongolian genitive suffix before proximity word
         pattern = (
             rf"(?<![\w]){re.escape(alias_norm)}"
-            rf"(?:\s+(?:1|2|3|i|ii|хотхон|резиденс|residence|town|таун|villa|вилла))?"
+            rf"(?:\s+(?:1|2|3|i|ii|хотхон(?:ы|иин|д)?|резиденс|residence|town|таун|villa|вилла))?"
             rf"{_MN_SUFFIX_RE}\s+(?:{self._proximity_tail})(?![\w])"
         )
         return bool(re.search(pattern, text_norm, flags=re.UNICODE))
@@ -245,22 +246,42 @@ class ComplexMatcher:
     def match(
         self, title: str, location_text: str = "", description: str = ""
     ) -> MatchResult:
-        """Match a listing to one of the 12 complexes or return rejected/unmatched."""
+        """Match a listing to one of the configured complexes or return rejected/unmatched."""
         excl = self.check_global_exclusion(title, description)
         if excl:
             return MatchResult(matched=False, rejected_reason=excl)
 
-        # Priority: 1) Title, 2) Structured Unegui Location (e.g. "Улаанбаатар — Хан-Уул — River Garden"), 3) Description
+        # Priority: 1) Title, 2) Structured Unegui Location (guarded against misleading neighborhood tags), 3) Description
         title_norm = normalize_text(title)
-        for field_name, text, allow_fuzzy in (
-            ("title", title, True),
-            ("location", location_text, False),
-            ("description", description, False),
-        ):
-            res = self._match_in_field(
-                text, field_name, allow_fuzzy=allow_fuzzy, title_norm=title_norm
-            )
-            if res is not None:
-                return res
+        desc_norm = normalize_text(description)
+        title_and_desc_norm = f"{title_norm} {desc_norm}".strip()
+
+        title_res = self._match_in_field(title, "title", allow_fuzzy=True, title_norm=title_norm)
+        if title_res is not None:
+            return title_res
+
+        loc_res = self._match_in_field(
+            location_text, "location", allow_fuzzy=False, title_norm=title_and_desc_norm
+        )
+        if loc_res is not None and loc_res.matched:
+            # If description is available (detail page), verify the ad isn't merely using the complex
+            # as Unegui's neighborhood dropdown while advertising a neighboring building.
+            if description.strip():
+                desc_res = self._match_in_field(
+                    description, "description", allow_fuzzy=False, title_norm=title_norm
+                )
+                if desc_res is not None and not desc_res.matched:
+                    return desc_res
+                if desc_res is not None and desc_res.matched and desc_res.complex_slug != loc_res.complex_slug:
+                    return desc_res
+            return loc_res
+        if loc_res is not None:
+            return loc_res
+
+        desc_res = self._match_in_field(
+            description, "description", allow_fuzzy=False, title_norm=title_norm
+        )
+        if desc_res is not None:
+            return desc_res
 
         return MatchResult(matched=False, reason="no_complex_match")

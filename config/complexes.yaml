@@ -176,7 +176,16 @@ complexes:
       - "кинг таур"
       - "кингтауэр"
       - "кингтавер"
-    exclude: []
+    exclude:
+      - "gerlug"
+      - "гэрлүг"
+      - "vega city"
+      - "вега сити"
+      - "orchid park"
+      - "орчид парк"
+      - "bella vista"
+      - "белла виста"
+      - "on & off"
 
   - slug: japan-town
     name: "Japan Town"
@@ -199,6 +208,10 @@ complexes:
       - "токио таун"
       - "royal garden"
       - "роял гарден"
+      - "buti town"
+      - "бүти таун"
+      - "solaris"
+      - "соларис"
 
   - slug: jardin
     name: "Jardin Residence"

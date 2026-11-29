@@ -9,6 +9,7 @@ from typing import Optional
 
 import httpx
 
+from ub_prices.archive import is_older_than_days
 from ub_prices.config import AppConfig, ComplexConfig
 from ub_prices.http_client import BlockedError, DisallowedPathError, PoliteHttpClient
 from ub_prices.matching import ComplexMatcher
@@ -210,6 +211,14 @@ def run_scan(
         # --- STAGE 2: Incremental detail fetch (only new, price-changed, or reactivated IDs) ---
         for key, (card, index_match) in ordered_candidates:
             existing = listings.get(key)
+            # Skip already-expired listings (> 30 days old) so stale ads stay archived
+            if existing is not None and is_older_than_days(
+                card.published_label or existing.published_label,
+                existing.first_seen_at,
+                max_age_days=30,
+            ):
+                existing.is_active = False
+                continue
             needs_detail = (
                 existing is None
                 or not existing.is_active

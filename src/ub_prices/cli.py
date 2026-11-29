@@ -7,6 +7,7 @@ import logging
 import sys
 from pathlib import Path
 
+from ub_prices.archive import archive_monthly_listings
 from ub_prices.config import load_config
 from ub_prices.dashboard import generate_dashboard
 from ub_prices.email_digest import run_email_digest
@@ -68,9 +69,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_db.add_argument("--db-path", type=Path, default=None, help="Output SQLite file path")
 
     # re-enrich
-    sub.add_parser(
+    p_reenrich = sub.add_parser(
         "re-enrich",
         help="Recompute derived fields (fingerprints, window facing, parking, start_price) on existing listings",
+    )
+    p_reenrich.add_argument(
+        "--prune-unmatched",
+        action="store_true",
+        help="Re-run complex matching rules and drop listings that no longer match the 8 complexes",
+    )
+
+    # archive
+    p_archive = sub.add_parser(
+        "archive",
+        help="Archive ads older than 30 days and write monthly price reference snapshots",
+    )
+    p_archive.add_argument(
+        "--max-age-days",
+        type=int,
+        default=30,
+        help="Deactivate active ads older than this many days (default: 30)",
     )
 
     # report
@@ -160,11 +178,38 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "re-enrich":
         store = CanonicalStore(args.data_dir)
         listings = store.load_listings()
-        for rec in listings.values():
-            enrich_listing_record(rec)
+        pruned = 0
+        if args.prune_unmatched:
+            matcher = ComplexMatcher(cfg)
+            kept = {}
+            for key, rec in listings.items():
+                res = matcher.match(rec.title, rec.location_text, rec.description)
+                if res.matched:
+                    rec.complex_slug = res.complex_slug or rec.complex_slug
+                    rec.complex_name = res.complex_name or rec.complex_name
+                    rec.match_confidence = res.confidence
+                    rec.match_reason = res.reason
+                    enrich_listing_record(rec)
+                    kept[key] = rec
+                else:
+                    pruned += 1
+            listings = kept
+        else:
+            for rec in listings.values():
+                enrich_listing_record(rec)
         store.save_listings(listings)
         db_path = build_sqlite_db(args.data_dir)
-        print(f"Re-enriched {len(listings)} listings and rebuilt {db_path}")
+        print(f"Re-enriched {len(listings)} listings (pruned {pruned}) and rebuilt {db_path}")
+        return 0
+
+    if args.command == "archive":
+        stats = archive_monthly_listings(args.data_dir, max_age_days=args.max_age_days)
+        db_path = build_sqlite_db(args.data_dir, max_age_days=args.max_age_days)
+        print(
+            f"Archive complete: newly_archived={stats['newly_archived']} "
+            f"total_archived={stats['total_archived']} "
+            f"months_written={stats['months_written']} db={db_path}"
+        )
         return 0
 
     if args.command == "build-db":

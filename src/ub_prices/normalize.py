@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Optional
 
 from ub_prices.config import FilterConfig
@@ -35,7 +36,10 @@ def parse_rooms(
     Note: Unegui's '5-r' rubric means '5+ өрөө', so we inspect title/description
     first for 5+ rooms to catch 6-room or 7-room apartments accurately.
     """
-    text_sources = [title or "", description or ""]
+    text_sources = [
+        unicodedata.normalize("NFKC", title or ""),
+        unicodedata.normalize("NFKC", description or ""),
+    ]
     # Explicit room patterns in title/description
     for src in text_sources:
         m = re.search(
@@ -69,7 +73,10 @@ def parse_area_sqm(
                     return val
 
     # Fall back to title then description
-    for src in (title or "", description or ""):
+    for src in (
+        unicodedata.normalize("NFKC", title or ""),
+        unicodedata.normalize("NFKC", description or ""),
+    ):
         m = re.search(
             r"(\d+(?:[.,]\d+)?)\s*(?:м2|м²|мкв|м\.кв|mkv|m2|sqm)",
             src,
@@ -303,7 +310,7 @@ def parse_window_orientation(
     title: str = "", description: str = ""
 ) -> tuple[str, bool, bool, bool, bool]:
     """Parse window/view cardinal directions while ignoring location phrases like 'гүүрний баруун талд'."""
-    combined = f"{title or ''}\n{description or ''}"
+    combined = unicodedata.normalize("NFKC", f"{title or ''}\n{description or ''}")
     # Split into lines / sentence fragments
     segments = re.split(r"[\r\n•✅✔📍▪✦\-;]+", combined)
 

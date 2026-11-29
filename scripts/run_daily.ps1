@@ -140,6 +140,8 @@ function Invoke-SafeReturnToSleep {
     }
 
     Write-Log "Returning PC to S3 Standby sleep (wake timers preserved)..."
+    # Brief pause so NTFS flushes recently written .git/refs/* and data files cleanly before sleep
+    Start-Sleep -Seconds 5
     # hibernate=$false (S3 Sleep), forceCritical=$false, disableWakeEvent=$false (keep next wake timer!)
     [void][NativePower]::SetSuspendState($false, $false, $false)
 }
@@ -189,7 +191,8 @@ try {
     Write-Log "ub-prices scan exited with code $scanExit"
 
     if (-not $DryRun) {
-        Write-Log "Building SQLite DB, daily digest, and interactive dashboard..."
+        Write-Log "Archiving >30d listings, building SQLite DB, daily digest, and interactive dashboard..."
+        [void](Invoke-Native -Executable $ubPricesExe -Arguments @("archive"))
         [void](Invoke-Native -Executable $ubPricesExe -Arguments @("build-db"))
         [void](Invoke-Native -Executable $ubPricesExe -Arguments @("report", "--output", "reports/latest.md", "--dashboard", "docs/index.html"))
 

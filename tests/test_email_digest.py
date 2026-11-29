@@ -168,7 +168,7 @@ def test_collect_and_render_digest_filters_budget_and_ranks(tmp_path: Path):
         ),
     ]
     store.save_listings({(r.source, r.external_id): r for r in records})
-    db_path = build_sqlite_db(data_dir)
+    db_path = build_sqlite_db(data_dir, now_utc=now)
 
     data = collect_digest_data(cfg, data_dir, db_path=db_path, lookback_days=3, top_n=5, now_utc=now)
     assert data["fresh_rents_total"] == 1
