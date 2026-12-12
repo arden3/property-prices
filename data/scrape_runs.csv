@@ -12,3 +12,4 @@ run_id,source,started_at,finished_at,status,is_full_scan,requests_made,index_car
 2026-12-08_c2bc0528,unegui,2026-12-08T01:32:32+00:00,2026-12-08T01:49:56+00:00,partial,true,187,3238,799,120,87,20,0,detail_cap_reached:120
 2026-12-10_a49eaa79,unegui,2026-12-10T01:00:07+00:00,2026-12-10T01:17:16+00:00,partial,true,187,3232,804,120,90,10,0,detail_cap_reached:120
 2026-12-11_fd18fb00,unegui,2026-12-11T01:00:04+00:00,2026-12-11T01:17:24+00:00,partial,true,189,3321,787,120,92,6,0,detail_cap_reached:120
+2026-12-12_28648f01,unegui,2026-12-12T01:00:05+00:00,2026-12-12T01:17:11+00:00,partial,true,188,3322,768,120,92,6,0,detail_cap_reached:120
